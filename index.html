@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <title>本地动漫学习播放器 (任意文件版)</title>
+    <style>
+        body { margin: 0; background: #1a1a1a; color: white; font-family: "Microsoft YaHei", sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; }
+        
+        /* 顶部文件选择栏 */
+        #file-controls {
+            margin-bottom: 20px;
+            background: #333;
+            padding: 10px 20px;
+            border-radius: 8px;
+            display: flex;
+            gap: 15px;
+            align-items: center;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.5);
+        }
+        
+        input[type="file"] {
+            display: none; /* 隐藏原生丑陋的上传按钮 */
+        }
+        
+        .file-btn {
+            background: #4db8ff;
+            color: #000;
+            padding: 8px 15px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-weight: bold;
+            font-size: 14px;
+            transition: 0.2s;
+            display: inline-block;
+        }
+        .file-btn:hover { background: #71c9ff; }
+        .file-status { font-size: 12px; color: #aaa; margin-left: 5px; }
+
+        /* 视频容器 */
+        #video-container { 
+            position: relative; 
+            width: 80%; 
+            max-width: 1000px; 
+            background: black; 
+            box-shadow: 0 0 20px rgba(0,0,0,0.8);
+        }
+        
+        video { width: 100%; display: block; }
+
+        /* 字幕层 */
+        #subtitle-layer {
+            position: absolute; bottom: 60px; left: 0; width: 100%;
+            text-align: center; font-size: 26px; font-weight: bold;
+            color: #fff; text-shadow: 2px 2px 2px #000;
+            pointer-events: none; 
+            z-index: 20;
+        }
+
+        .word { 
+            pointer-events: auto; 
+            padding: 2px 4px; border-radius: 4px; cursor: pointer; transition: 0.2s; 
+        }
+        .word:hover { background: rgba(255, 255, 255, 0.3); color: #ffff00; }
+
+        /* 全屏按钮 */
+        #custom-controls {
+            position: absolute; top: 10px; right: 10px; z-index: 30;
+            opacity: 0; transition: opacity 0.3s;
+        }
+        #video-container:hover #custom-controls { opacity: 1; }
+        
+        .btn {
+            background: rgba(0,0,0,0.6); color: white; border: 1px solid white;
+            padding: 5px 10px; cursor: pointer; border-radius: 4px; font-size: 14px;
+        }
+
+        /* 查词弹窗 */
+        #tooltip {
+            position: fixed; background: rgba(30, 30, 30, 0.95); 
+            border: 1px solid #555; padding: 15px; border-radius: 8px; 
+            display: none; z-index: 100; max-width: 300px; 
+            box-shadow: 0 10px 30px rgba(0,0,0,0.8);
+            text-align: left;
+        }
+        #tooltip h3 { margin: 0 0 8px 0; color: #4db8ff; border-bottom: 1px solid #555; padding-bottom: 5px; }
+        #tooltip p { margin: 0; font-size: 16px; line-height: 1.6; }
+    </style>
+</head>
+<body>
+
+    <div id="file-controls">
+        <label class="file-btn">
+            📂 选择视频文件 (.mp4/.mkv)
+            <input type="file" id="video-input" accept="video/*">
+        </label>
+        <span id="video-name" class="file-status">未选择</span>
+
+        <label class="file-btn" style="background: #ffcc00;">
+            📝 选择字幕文件 (.vtt)
+            <input type="file" id="sub-input" accept=".vtt">
+        </label>
+        <span id="sub-name" class="file-status">未选择</span>
+    </div>
+
+    <div id="video-container">
+        <div id="tooltip"></div>
+
+        <div id="custom-controls">
+            <button class="btn" onclick="toggleFullScreen()">⛶ 全屏模式</button>
+        </div>
+
+        <video id="player" controls>
+            </video>
+        <div id="subtitle-layer"></div>
+    </div>
+
+    <script>
+        const video = document.getElementById('player');
+        const subLayer = document.getElementById('subtitle-layer');
+        const tooltip = document.getElementById('tooltip');
+        const container = document.getElementById('video-container');
+        
+        // 文件输入控件
+        const videoInput = document.getElementById('video-input');
+        const subInput = document.getElementById('sub-input');
+        const videoNameDisplay = document.getElementById('video-name');
+        const subNameDisplay = document.getElementById('sub-name');
+
+        let subtitles = [];
+
+        // === 1. 监听视频文件选择 ===
+        videoInput.addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            if (file) {
+                // 创建一个临时的 Blob URL (例如 blob:http://localhost:5000/xxx-xxx)
+                const fileURL = URL.createObjectURL(file);
+                video.src = fileURL;
+                videoNameDisplay.innerText = "✅ " + file.name;
+                video.play(); // 自动播放
+            }
+        });
+
+        // === 2. 监听字幕文件选择 ===
+        subInput.addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            if (file) {
+                const reader = new FileReader();
+                // 读取文件内容为文本
+                reader.onload = function(e) {
+                    const content = e.target.result;
+                    subtitles = parseVTT(content); // 解析
+                    subNameDisplay.innerText = "✅ " + file.name + ` (${subtitles.length}行)`;
+                };
+                reader.readAsText(file);
+            }
+        });
+
+        // === 字幕同步逻辑 (保持不变) ===
+        video.ontimeupdate = () => {
+            const t = video.currentTime;
+            const active = subtitles.find(sub => t >= sub.start && t <= sub.end);
+            if (active) {
+                const words = active.text.split(/\s+/).map(w => `<span class="word">${w}</span>`).join(' ');
+                subLayer.innerHTML = words;
+            } else {
+                subLayer.innerHTML = '';
+            }
+        };
+
+        // === 1. 修改点击事件监听器 ===
+        subLayer.addEventListener('click', (e) => {
+            if (e.target.classList.contains('word')) {
+                const rawWord = e.target.innerText;
+                const word = rawWord.replace(/[.,?!";:()]/g, '');
+                
+                // 【关键修改】获取整行字幕作为上下文
+                // subLayer.innerText 就是当前显示的所有文字（即整句字幕）
+                // 我们把换行符替换成空格，防止 URL 传参出问题
+                const context = subLayer.innerText.replace(/[\r\n]+/g, ' ');
+
+                console.log(`查词: ${word}, 上下文: ${context}`); // Debug看一下
+
+                lookupWord(word, context, e.clientX, e.clientY);
+                video.pause();
+            }
+        });
+
+        // === 全屏逻辑 (保持不变) ===
+        function toggleFullScreen() {
+            if (!document.fullscreenElement) {
+                container.requestFullscreen().catch(err => {
+                    alert(`Error: ${err.message}`);
+                });
+            } else {
+                document.exitFullscreen();
+            }
+        }
+
+        // === 智能定位 (保持不变) ===
+        function smartPosition(mouseX, mouseY) {
+            tooltip.style.display = 'block';
+            const rect = tooltip.getBoundingClientRect();
+            const winWidth = window.innerWidth;
+            const winHeight = window.innerHeight;
+            let finalX = mouseX;
+            let finalY = mouseY + 20;
+
+            if (finalX + rect.width > winWidth) finalX = winWidth - rect.width - 20;
+            if (finalX < 0) finalX = 10;
+            if (finalY + rect.height > winHeight) finalY = mouseY - rect.height - 10;
+
+            tooltip.style.left = finalX + 'px';
+            tooltip.style.top = finalY + 'px';
+        }
+
+        // === 查词函数 ===
+        async function lookupWord(word, context, x, y) {
+            tooltip.innerHTML = `<h3>${word}</h3><p>AI 正在结合上下文思考...</p>`;
+            smartPosition(x, y);
+
+            try {
+                // 【关键修改】在 URL 中带上 context 参数
+                // 必须使用 encodeURIComponent，因为句子里的空格和标点符号不能直接放在 URL 里
+                const url = `/api/translate?word=${word}&context=${encodeURIComponent(context)}`;
+                
+                const res = await fetch(url);
+                const data = await res.json();
+                
+                if (data.zh_meaning) {
+                    tooltip.innerHTML = `
+                        <h3 style="margin:0; color:#4db8ff;">${data.word}</h3>
+                        <div style="margin-top:5px; font-size:14px; color:#ddd;">
+                            <p style="margin:5px 0;"><b>🇨🇳 语境释义:</b> ${data.zh_meaning}</p>
+                            <p style="margin:5px 0;"><b>🇺🇸 英文解释:</b> ${data.en_explain}</p>
+                            <hr style="border:0; border-top:1px solid #444; margin:8px 0;">
+                            <p style="margin:5px 0; font-style:italic; color:#aaa;">
+                                <b>📝 AI 造句:</b><br>"${data.example_sentence}"
+                            </p>
+                            <p style="margin:5px 0; font-style:italic; color:#aaa;">
+                                <b>📝 原句翻译:</b><br>"${data.original_sentence}"
+                            </p>
+                        </div>
+                    `;
+                } else {
+                    tooltip.innerHTML = `<h3>${word}</h3><p>未找到释义</p>`;
+                }
+                smartPosition(x, y);
+
+            } catch (err) {
+                console.error(err);
+                tooltip.innerHTML = `<h3>Error</h3><p>连接服务器失败</p>`;
+                smartPosition(x, y);
+            }
+        }
+
+        // 关闭弹窗
+        document.addEventListener('click', (e) => {
+            if (!e.target.closest('#tooltip') && !e.target.classList.contains('word')) {
+                tooltip.style.display = 'none';
+            }
+        });
+
+        // === VTT 解析器 (保持不变) ===
+        function parseVTT(text) {
+            const items = [];
+            const lines = text.split('\n');
+            let start=null, end=null, txt=[];
+            lines.forEach(line => {
+                line = line.trim();
+                if(line.includes('-->')) {
+                    if(start) items.push({start, end, text: txt.join(' ')});
+                    const p = line.split('-->');
+                    start = parseTime(p[0]); end = parseTime(p[1]); txt=[];
+                } else if(line && !line.startsWith('WEBVTT') && !/^\d+$/.test(line)) {
+                    if(start) txt.push(line);
+                }
+            });
+            if(start) items.push({start, end, text: txt.join(' ')});
+            return items;
+        }
+
+        function parseTime(t) {
+            if(!t) return 0;
+            t = t.trim().replace(',', '.');
+            const p = t.split(':');
+            if(p.length===3) return parseInt(p[0])*3600 + parseInt(p[1])*60 + parseFloat(p[2]);
+            return parseInt(p[0])*60 + parseFloat(p[1]);
+        }
+    </script>
+</body>
+</html>
